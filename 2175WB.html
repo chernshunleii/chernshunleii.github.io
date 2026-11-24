@@ -829,6 +829,20 @@ body {
   .catalog-secs { padding-left: 10px; }
   .cat-sec-badge { max-width: 160px; }
 }
+
+/* ===== 得分统计折线图 ===== */
+.score-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.score-head h3 { margin-bottom: 0 !important; }
+.score-summary { margin-left: auto; display: flex; gap: 16px; font-size: 12px; color: var(--gray-500); }
+.score-summary b { color: var(--gray-800); font-size: 15px; margin-left: 4px; }
+.score-chart-wrap { width: 100%; }
+.score-chart { width: 100%; height: auto; display: block; }
+.score-empty { padding: 26px 0 20px; text-align: center; color: var(--gray-400); font-size: 13px; line-height: 1.8; }
+.score-empty b { color: var(--primary); font-weight: 600; }
+.score-tip { font-size: 12px; color: var(--gray-400); margin-top: 4px; }
+@media (max-width: 768px) {
+  .score-summary { margin-left: 0; width: 100%; justify-content: space-between; gap: 8px; }
+}
 </style>
 </head>
 <body>
@@ -948,6 +962,113 @@ let practiceMemorize = false;  // 当前练习会话是否处于背题模式
 // ===================== 最近一次练习（可断点续做） =====================
 const PRACTICE_SESSION_KEY = 'practiceSession';
 let hasPracticeSession = false;
+// 本次练习的模式：all / exam / wrong / fav / browse / memorize
+let practiceMode = 'all';
+
+// ===================== 得分记录（概览折线图） =====================
+// 每条：{t:时间戳, score:百分制得分, got:实得分, full:满分, correct:答对数, total:题数, mode:模式}
+const SCORE_HISTORY_KEY = 'scoreHistory';
+const SCORE_HISTORY_MAX = 20;
+let scoreHistory = [];
+try { scoreHistory = JSON.parse(LS.get(SCORE_HISTORY_KEY) || '[]'); } catch (e) { scoreHistory = []; }
+if (!Array.isArray(scoreHistory)) scoreHistory = [];
+
+// 计分规则：判断题 1 分，单选 / 多选 0.5 分
+function weightOf(q) { return q['试题类型'] === '判断题' ? 1 : 0.5; }
+function sessionScore(qs, answers) {
+  let got = 0, full = 0, correct = 0, done = 0;
+  qs.forEach(q => {
+    const w = weightOf(q);
+    full += w;
+    const a = answers[q['序号']];
+    if (a) {
+      done++;
+      if (a.correct && !a.revealed) { got += w; correct++; }
+    }
+  });
+  const round1 = v => Math.round(v * 10) / 10;
+  return {
+    got: round1(got), full: round1(full), correct, done, total: qs.length,
+    pct: full > 0 ? round1(got / full * 100) : 0
+  };
+}
+function recordPracticeScore() {
+  if (!practiceQuestions.length || practiceMemorize) return null;
+  const s = sessionScore(practiceQuestions, practiceAnswers);
+  if (!s.done) return null;
+  const entry = { t: Date.now(), score: s.pct, got: s.got, full: s.full, correct: s.correct, total: s.total, mode: practiceMode };
+  scoreHistory.push(entry);
+  if (scoreHistory.length > SCORE_HISTORY_MAX) scoreHistory = scoreHistory.slice(-SCORE_HISTORY_MAX);
+  LS.set(SCORE_HISTORY_KEY, JSON.stringify(scoreHistory));
+  return entry;
+}
+function scoreSummaryHtml() {
+  if (!scoreHistory.length) return '';
+  const scores = scoreHistory.map(e => Number(e.score) || 0);
+  const latest = scores[scores.length - 1];
+  const best = Math.max(...scores);
+  const avg = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length * 10) / 10;
+  return '<span>最近<b>' + latest + '</b></span><span>最高<b>' + best + '</b></span><span>平均<b>' + avg + '</b></span>';
+}
+function scoreChartHtml() {
+  const data = scoreHistory.slice(-10);
+  if (!data.length) {
+    return '<div class="score-empty">还没有得分记录<br>完成一次练习（含模拟100题）后，这里会自动绘制得分趋势</div>';
+  }
+  const W = 660, H = 200, padL = 34, padR = 14, padT = 18, padB = 26;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  const n = data.length;
+  const px = i => padL + (n === 1 ? iw / 2 : iw * i / (n - 1));
+  const py = v => padT + ih * (1 - Math.max(0, Math.min(100, v)) / 100);
+  const modeName = { exam: '模拟100题', all: '全部练习', wrong: '错题重练', fav: '收藏练习', browse: '题目浏览', chapter: '章节练习', memorize: '背题' };
+  const fmtDate = t => {
+    const d = new Date(t);
+    const p = v => String(v).padStart(2, '0');
+    return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  };
+
+  let grid = '';
+  [0, 25, 50, 75, 100].forEach(v => {
+    const y = py(v);
+    grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#e5e7eb" stroke-width="1"'
+      + (v === 0 ? '' : ' stroke-dasharray="4 4"') + '/>'
+      + '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="#9ca3af">' + v + '</text>';
+  });
+
+  const pts = data.map((e, i) => [px(i), py(Number(e.score) || 0)]);
+  const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+  const area = line + ' L' + pts[pts.length - 1][0].toFixed(1) + ' ' + py(0) + ' L' + pts[0][0].toFixed(1) + ' ' + py(0) + ' Z';
+
+  let dots = '', xlabels = '';
+  const labelStep = Math.ceil(n / 6);
+  const labelIdx = [];
+  for (let i = 0; i < n; i += labelStep) labelIdx.push(i);
+  if (labelIdx[labelIdx.length - 1] !== n - 1) {
+    if (n - 1 - labelIdx[labelIdx.length - 1] < labelStep) labelIdx.pop();
+    labelIdx.push(n - 1);
+  }
+  data.forEach((e, i) => {
+    const [cx, cy] = pts[i];
+    const tip = fmtDate(e.t) + ' · ' + (modeName[e.mode] || e.mode || '练习') + ' · ' + e.got + '/' + e.full + ' 分（' + e.score + '）';
+    dots += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="4" fill="#fff" stroke="#2563eb" stroke-width="2.5">'
+      + '<title>' + tip + '</title></circle>'
+      + '<text x="' + cx.toFixed(1) + '" y="' + (cy - 10).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#1d4ed8">' + e.score + '</text>';
+    if (labelIdx.includes(i)) {
+      xlabels += '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="#9ca3af">' + fmtDate(e.t).split(' ')[0] + '</text>';
+    }
+  });
+
+  return '<svg class="score-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet" role="img" aria-label="得分趋势折线图">'
+    + '<defs><linearGradient id="scoreArea" x1="0" y1="0" x2="0" y2="1">'
+    + '<stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"/>'
+    + '<stop offset="100%" stop-color="#2563eb" stop-opacity="0.02"/>'
+    + '</linearGradient></defs>'
+    + grid
+    + '<path d="' + area + '" fill="url(#scoreArea)"/>'
+    + '<path d="' + line + '" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>'
+    + dots + xlabels
+    + '</svg>';
+}
 
 // ===================== 题目标签（按题干关键词自动生成） =====================
 // ===================== 章节体系（教材目录分类） =====================
@@ -1042,6 +1163,7 @@ function startPracticeChapter(ci, si) {
   if (!list.length) { showToast('该章节暂无题目'); return; }
   practiceQuestions = list;
   practiceMemorize = memorizePref;
+  practiceMode = 'chapter';
   practiceIndex = 0;
   practiceAnswers = {};
   pendingSelections = {};
@@ -1074,6 +1196,7 @@ function savePracticeSession() {
     practiceAnswers,
     pendingSelections,
     memorize: practiceMemorize,
+    mode: practiceMode,
     savedAt: Date.now()
   };
   LS.set(PRACTICE_SESSION_KEY, JSON.stringify(session));
@@ -1100,6 +1223,7 @@ function loadPracticeSession() {
     practiceAnswers = session.practiceAnswers && typeof session.practiceAnswers === 'object' ? session.practiceAnswers : {};
     pendingSelections = session.pendingSelections && typeof session.pendingSelections === 'object' ? session.pendingSelections : {};
     practiceMemorize = !!session.memorize;
+    practiceMode = session.mode || 'all';
 
     // 若上一次练习已经完成，则不再作为“继续练习”。
     const unfinished = practiceQuestions.some(q => !practiceAnswers[q['序号']]);
@@ -1247,13 +1371,22 @@ function renderOverview() {
         </div>
       </div>
 
+      <div class="progress-section score-section">
+        <div class="score-head">
+          <h3>得分统计</h3>
+          <div class="score-summary">${scoreSummaryHtml()}</div>
+        </div>
+        <div class="score-chart-wrap">${scoreChartHtml()}</div>
+        <div class="score-tip">计分规则：判断题 1 分，单选题 / 多选题 0.5 分；完成练习后自动记录（满分折算为 100 分制）。</div>
+      </div>
+
       <div class="progress-section">
         <h3>练习入口</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           ${hasPracticeSession ? '<button class="btn btn-primary" onclick="continuePractice()">▶️ 继续上次练习</button>' : ''}
           <button class="btn ${memorizePref ? 'btn-primary' : 'btn-secondary'}" onclick="toggleMemorizePref()" title="开启后所有练习入口直接显示正确答案与解析">📖 背题模式：${memorizePref ? '开' : '关'}</button>
           <button class="btn btn-primary" onclick="startPractice('all')">🎯 开始全部练习</button>
-          <button class="btn btn-secondary" onclick="startPractice('random20')">🎲 随机20题</button>
+          <button class="btn btn-secondary" onclick="startPractice('exam')" title="80 道单选 + 80 道多选 + 20 道判断，满分 100 分">🎲 模拟100题</button>
           <button class="btn btn-secondary" onclick="startPractice('wrong')">🔥 错题重练</button>
           <button class="btn btn-secondary" onclick="startPractice('fav')">⭐ 收藏练习</button>
         </div>
@@ -1281,6 +1414,7 @@ function goToQuestion(id) {
     practiceAnswers = {};
     pendingSelections = {};
     practiceMemorize = memorizePref;
+    practiceMode = 'browse';
     savePracticeSession();
     showPage('practice');
   }
@@ -1304,13 +1438,25 @@ function startPractice(mode) {
       showToast('暂无收藏题目');
       return;
     }
-  } else if (mode === 'random20') {
-    practiceQuestions = shuffleArray([...questions]).slice(0, Math.min(20, questions.length));
+  } else if (mode === 'exam') {
+    // 模拟100题：80 单选 + 80 多选 + 20 判断，按题型顺序组卷，满分 100 分
+    const pickByType = (type, count) => shuffleArray(questions.filter(q => q['试题类型'] === type)).slice(0, count);
+    practiceQuestions = [
+      ...pickByType('单选题', 80),
+      ...pickByType('多选题', 80),
+      ...pickByType('判断题', 20)
+    ];
+    if (practiceQuestions.length === 0) {
+      showToast('题库中没有可用题目');
+      return;
+    }
   } else {
     practiceQuestions = [...questions];
   }
 
-  if (settings.randomOrder && mode !== 'random20') {
+  practiceMode = mode;
+
+  if (settings.randomOrder && mode !== 'exam') {
     practiceQuestions = shuffleArray([...practiceQuestions]);
   }
 
@@ -1603,9 +1749,14 @@ function nextQuestion() {
     savePracticeSession();
     renderPractice();
   } else {
+    const entry = recordPracticeScore();
+    const wasMemorize = practiceMemorize;
+    const wasExam = practiceMode === 'exam';
     clearPracticeSession();
     showPage('overview');
-    showToast(practiceMemorize ? '背题完成！' : '练习完成！');
+    if (wasMemorize) showToast('背题完成！');
+    else if (entry) showToast((wasExam ? '模拟考试完成！' : '练习完成！') + ' 得分 ' + entry.got + '/' + entry.full + '（' + entry.score + ' 分）');
+    else showToast('练习完成！');
   }
 }
 
@@ -1968,6 +2119,8 @@ function clearData(type) {
   if (type === 'all') {
     settings = { showAnalysis: true, randomOrder: false, autoNext: false, filterType: 'all' };
     LS.set('settings', JSON.stringify(settings));
+    scoreHistory = [];
+    LS.del(SCORE_HISTORY_KEY);
     clearPracticeSession();
   }
   
